@@ -1,0 +1,17 @@
+[
+  {
+    "name": "Cotation",
+    "description": "Gestion et suivi des cotations en temps reel.",
+    "href": "https://sgl-cotation.vercel.app/"
+  },
+  {
+    "name": "Facture fournisseur PMD",
+    "description": "Pilotage des factures fournisseurs et des validations.",
+    "href": "https://sgl-pmd.vercel.app/"
+  },
+  {
+    "name": "Regularisation dossier douane",
+    "description": "Regularisation et controle des dossiers douaniers.",
+    "href": "https://sgl-regularisation-dossier-douane.vercel.app/"
+  }
+]
