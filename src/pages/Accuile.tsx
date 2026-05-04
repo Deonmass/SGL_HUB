@@ -1,15 +1,24 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
-import logo from '../images/logo.png';
+import logo from '../images/globe.png';
+import { supabase } from '../services/supabase';
 
-type PlatformSeed = {
+type PlatformRecord = {
+  id: number;
   name: string;
   description: string;
   href: string;
 };
 
-type Platform = PlatformSeed & {
+type Platform = PlatformRecord & {
   accent: string;
   ring: string;
+};
+
+type HubLinkRow = {
+  id: number;
+  Nom: string;
+  description: string | null;
+  lien: string | null;
 };
 
 const particles = Array.from({ length: 24 }, (_, index) => ({
@@ -19,8 +28,6 @@ const particles = Array.from({ length: 24 }, (_, index) => ({
   delay: `${(index % 9) * 0.7}s`,
   duration: `${8 + (index % 6)}s`,
 }));
-
-const STORAGE_KEY = 'sgl-custom-platforms';
 
 const accentStyles = [
   { accent: 'from-red-500 to-rose-500', ring: 'shadow-red-500/40' },
@@ -42,27 +49,33 @@ const normalizeUrl = (value: string): string => {
 };
 
 export default function Accuile() {
-  const [platformSeeds, setPlatformSeeds] = useState<PlatformSeed[]>([]);
+  const [platformSeeds, setPlatformSeeds] = useState<PlatformRecord[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [editingId, setEditingId] = useState<number | null>(null);
   const [name, setName] = useState('');
   const [href, setHref] = useState('');
   const [description, setDescription] = useState('');
   const [linkStatus, setLinkStatus] = useState<LinkStatus>('idle');
   const [linkFeedback, setLinkFeedback] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     const loadPlatforms = async () => {
       try {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) {
-          setPlatformSeeds(JSON.parse(saved) as PlatformSeed[]);
-          return;
+        const { data, error } = await supabase
+          .from('hub_link')
+          .select('id, Nom, description, lien')
+          .order('id', { ascending: true });
+        if (error) {
+          throw error;
         }
-        const response = await fetch('/platforms.json');
-        const filePlatforms = (await response.json()) as PlatformSeed[];
-        setPlatformSeeds(filePlatforms);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(filePlatforms));
+        const mapped = (data as HubLinkRow[]).map((row) => ({
+          id: row.id,
+          name: row.Nom,
+          description: row.description ?? '',
+          href: row.lien ?? '',
+        }));
+        setPlatformSeeds(mapped);
       } catch (error) {
         console.error('Failed to load platforms:', error);
       }
@@ -108,8 +121,8 @@ export default function Accuile() {
     }
 
     const currentNormalized = normalizeUrl(raw);
-    const duplicate = platformSeeds.some((platform, index) => {
-      if (editingIndex !== null && index === editingIndex) return false;
+    const duplicate = platformSeeds.some((platform) => {
+      if (editingId !== null && platform.id === editingId) return false;
       return normalizeUrl(platform.href) === currentNormalized;
     });
 
@@ -137,52 +150,86 @@ export default function Accuile() {
     return () => {
       window.clearTimeout(timeoutId);
     };
-  }, [href, platformSeeds, editingIndex, isModalOpen]);
+  }, [href, platformSeeds, editingId, isModalOpen]);
 
-  const handleAddPlatform = (event: FormEvent) => {
+  const handleAddPlatform = async (event: FormEvent) => {
     event.preventDefault();
     const normalizedHref = href.trim();
     if (!name.trim() || !description.trim() || !normalizedHref) return;
     if (linkStatus !== 'valid') return;
 
-    const newPlatform: PlatformSeed = {
-      name: name.trim(),
-      href: normalizedHref,
-      description: description.trim(),
-    };
-
-    setPlatformSeeds((prev) => {
-      const next =
-        editingIndex === null
-          ? [...prev, newPlatform]
-          : prev.map((platform, index) => (index === editingIndex ? newPlatform : platform));
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
+    setIsSaving(true);
+    try {
+      if (editingId === null) {
+        const { data, error } = await supabase
+          .from('hub_link')
+          .insert([{ Nom: name.trim(), description: description.trim(), lien: normalizedHref }])
+          .select('id, Nom, description, lien')
+          .single();
+        if (error) throw error;
+        const created = data as HubLinkRow;
+        setPlatformSeeds((prev) => [
+          ...prev,
+          {
+            id: created.id,
+            name: created.Nom,
+            description: created.description ?? '',
+            href: created.lien ?? '',
+          },
+        ]);
+      } else {
+        const { data, error } = await supabase
+          .from('hub_link')
+          .update({ Nom: name.trim(), description: description.trim(), lien: normalizedHref })
+          .eq('id', editingId)
+          .select('id, Nom, description, lien')
+          .single();
+        if (error) throw error;
+        const updated = data as HubLinkRow;
+        setPlatformSeeds((prev) =>
+          prev.map((platform) =>
+            platform.id === editingId
+              ? {
+                  id: updated.id,
+                  name: updated.Nom,
+                  description: updated.description ?? '',
+                  href: updated.lien ?? '',
+                }
+              : platform
+          )
+        );
+      }
+    } catch (error) {
+      console.error('Failed to save platform:', error);
+      return;
+    } finally {
+      setIsSaving(false);
+    }
 
     setName('');
     setHref('');
     setDescription('');
-    setEditingIndex(null);
+    setEditingId(null);
     setLinkStatus('idle');
     setLinkFeedback('');
     setIsModalOpen(false);
   };
 
-  const handleDeletePlatform = (index: number) => {
-    setPlatformSeeds((prev) => {
-      const next = prev.filter((_, currentIndex) => currentIndex !== index);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
+  const handleDeletePlatform = async (id: number) => {
+    try {
+      const { error } = await supabase.from('hub_link').delete().eq('id', id);
+      if (error) throw error;
+      setPlatformSeeds((prev) => prev.filter((platform) => platform.id !== id));
+    } catch (error) {
+      console.error('Failed to delete platform:', error);
+    }
   };
 
-  const handleStartEdit = (index: number) => {
-    const selected = platformSeeds[index];
-    setName(selected.name);
-    setHref(selected.href);
-    setDescription(selected.description);
-    setEditingIndex(index);
+  const handleStartEdit = (platform: PlatformRecord) => {
+    setName(platform.name);
+    setHref(platform.href);
+    setDescription(platform.description);
+    setEditingId(platform.id);
     setIsModalOpen(true);
   };
 
@@ -192,13 +239,13 @@ export default function Accuile() {
     setDescription('');
     setLinkStatus('idle');
     setLinkFeedback('');
-    setEditingIndex(null);
+    setEditingId(null);
     setIsModalOpen(true);
   };
 
   const handleCloseModal = () => {
     setIsModalOpen(false);
-    setEditingIndex(null);
+    setEditingId(null);
     setName('');
     setHref('');
     setDescription('');
@@ -460,7 +507,7 @@ export default function Accuile() {
                 <div className="z-10 flex items-center gap-3 text-white/85">
                   <button
                     type="button"
-                    onClick={() => handleStartEdit(index)}
+                    onClick={() => handleStartEdit(platform)}
                     title="Modifier"
                     aria-label="Modifier"
                     className="transition hover:scale-110 hover:text-white"
@@ -471,7 +518,7 @@ export default function Accuile() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleDeletePlatform(index)}
+                    onClick={() => handleDeletePlatform(platform.id)}
                     title="Retirer"
                     aria-label="Retirer"
                     className="transition hover:scale-110 hover:text-red-200"
@@ -486,7 +533,7 @@ export default function Accuile() {
                   </button>
                 </div>
               </div>
-              <div className="absolute inset-0 rounded-2xl ring-1 ring-inset ring-white/5 transition group-hover:ring-white/20" />
+              <div className="pointer-events-none absolute inset-0 rounded-2xl ring-1 ring-inset ring-white/5 transition group-hover:ring-white/20" />
             </div>
           ))}
 
@@ -514,7 +561,7 @@ export default function Accuile() {
             className="w-full max-w-lg rounded-2xl border border-red-200/20 bg-[#12060d]/90 p-6 shadow-[0_0_40px_rgba(248,113,113,0.2)] backdrop-blur-2xl"
           >
             <h2 className="text-xl font-semibold text-white">
-              {editingIndex === null ? 'Nouvelle plateforme' : 'Modifier la plateforme'}
+              {editingId === null ? 'Nouvelle plateforme' : 'Modifier la plateforme'}
             </h2>
             <p className="mt-1 text-sm text-red-100/80">
               Renseigne le nom, le lien et la description pour ajouter une nouvelle destination.
@@ -577,10 +624,17 @@ export default function Accuile() {
               </button>
               <button
                 type="submit"
-                disabled={linkStatus !== 'valid'}
-                className="rounded-lg bg-gradient-to-r from-red-500 to-rose-500 px-4 py-2 text-sm font-medium text-white transition hover:brightness-110"
+                disabled={linkStatus !== 'valid' || isSaving}
+                className="rounded-lg bg-gradient-to-r from-red-500 to-rose-500 px-4 py-2 text-sm font-medium text-white transition hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {editingIndex === null ? 'Enregistrer' : 'Mettre a jour'}
+                {isSaving ? (
+                  <span className="inline-flex items-center gap-2">
+                    <span className="h-4 w-4 animate-spin rounded-full border border-white/50 border-t-white" />
+                    {editingId === null ? 'Enregistrement...' : 'Mise a jour...'}
+                  </span>
+                ) : (
+                  <span>{editingId === null ? 'Enregistrer' : 'Mettre a jour'}</span>
+                )}
               </button>
             </div>
           </form>
